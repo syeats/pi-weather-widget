@@ -26,7 +26,7 @@ BG_ALT      = "#24243e"   # inner panel
 FG          = "#eaeaf2"   # main text
 FG_DIM      = "#9a9ab0"   # secondary text
 ACCENT      = "#7aa2f7"   # accent color
-WIDTH, HEIGHT = 300, 600  # widget size (px)
+WIDTH, HEIGHT = 300, 630  # widget size (px)
 REFRESH_MS   = 10 * 60 * 1000          # auto-refresh interval: 10 min
 CACHE_FILE   = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                             "weather_cache.json")
@@ -218,7 +218,7 @@ class WeatherWidget:
         # Header: location + refresh button
         self.loc_lbl = tk.Label(self.root, text="Locating\u2026", anchor="w",
                                 font=("Segoe UI", 10, "bold"), bg=BG, fg=FG_DIM)
-        self.canvas.create_window(20, 22, anchor="nw", window=self.loc_lbl, width=w - 82)
+        self.canvas.create_window(20, 22, anchor="nw", window=self.loc_lbl, width=w - 105)
 
         refresh_btn = tk.Button(self.root, text="\u21bb", command=self.refresh,
                                 font=("Segoe UI", 12), bg=BG_ALT, fg=ACCENT,
@@ -284,11 +284,11 @@ class WeatherWidget:
         for i in range(4):
             xc = 20 + fw * i + fw / 2
             t = tk.Label(self.root, text="", font=("Segoe UI", 8), bg=BG, fg=FG_DIM)
-            ic = tk.Label(self.root, text="", font=("Segoe UI Emoji", 16), bg=BG, fg=FG)
+            ic = tk.Label(self.root, text="", font=("Segoe UI Emoji", 14), bg=BG, fg=FG)
             tp = tk.Label(self.root, text="", font=("Segoe UI", 10, "bold"), bg=BG, fg=FG)
-            self.canvas.create_window(xc, 442, window=t)
-            self.canvas.create_window(xc, 462, window=ic)
-            self.canvas.create_window(xc, 482, window=tp)
+            self.canvas.create_window(xc, 444, window=t)
+            self.canvas.create_window(xc, 472, window=ic)
+            self.canvas.create_window(xc, 500, window=tp)
             self.fc_time.append(t); self.fc_icon.append(ic); self.fc_temp.append(tp)
 
         # 5-day forecast row
@@ -299,9 +299,9 @@ class WeatherWidget:
             day = tk.Label(self.root, text="", font=("Segoe UI", 8), bg=BG, fg=FG_DIM)
             ic = tk.Label(self.root, text="", font=("Segoe UI Emoji", 14), bg=BG, fg=FG)
             tp = tk.Label(self.root, text="", font=("Segoe UI", 9, "bold"), bg=BG, fg=FG)
-            self.canvas.create_window(xc, 548, window=day)
-            self.canvas.create_window(xc, 568, window=ic)
-            self.canvas.create_window(xc, 588, window=tp)
+            self.canvas.create_window(xc, 530, window=day)
+            self.canvas.create_window(xc, 558, window=ic)
+            self.canvas.create_window(xc, 586, window=tp)
             self.d5_day.append(day); self.d5_icon.append(ic); self.d5_temp.append(tp)
 
         self.time_lbl = tk.Label(self.root, text="", anchor="center",
