@@ -1,0 +1,407 @@
+"""
+Windows 11 Desktop Weather Widget
+---------------------------------
+A lightweight, always-on-top desktop widget showing current local weather.
+
+- No API keys required (uses Open-Meteo + ip-api.com, both free)
+- Auto-detects location by IP
+- Refreshes automatically every 10 minutes
+- Drag the card to move it; right-click for menu; double-click to refresh
+
+Run with:  pythonw weather_widget.py     (no console window)
+"""
+
+import json
+import os
+import queue
+import tkinter as tk
+from datetime import datetime
+from urllib.request import urlopen, Request
+from urllib.error import URLError, HTTPError
+
+# ----------------------------- Configuration ------------------------------ #
+
+BG          = "#1b1b2f"   # card background
+BG_ALT      = "#24243e"   # inner panel
+FG          = "#eaeaf2"   # main text
+FG_DIM      = "#9a9ab0"   # secondary text
+ACCENT      = "#7aa2f7"   # accent color
+WIDTH, HEIGHT = 300, 510  # widget size (px)
+REFRESH_MS   = 10 * 60 * 1000          # auto-refresh interval: 10 min
+CACHE_FILE   = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                            "weather_cache.json")
+SETTINGS_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                             "widget_settings.json")
+
+UA = {"User-Agent": "PiWeatherWidget/1.0"}
+
+# ----------------------------- Weather codes ------------------------------ #
+# WMO weather interpretation codes -> (emoji, description)
+
+def _icons(is_day: bool):
+    sun, moon = "\u2600\ufe0f", "\U0001F319"
+    return {
+        0:  (sun if is_day else moon, "Clear sky"),
+        1:  ("\U0001F324\uFE0F" if is_day else "\U0001F319", "Mainly clear"),
+        2:  ("\u26C5" if is_day else "\u2601\ufe0f", "Partly cloudy"),
+        3:  ("\u2601\ufe0f", "Overcast"),
+        45: ("\U0001F32B\uFE0F", "Fog"),
+        48: ("\U0001F32B\uFE0F", "Rime fog"),
+        51: ("\U0001F326\uFE0F", "Light drizzle"),
+        53: ("\U0001F326\uFE0F", "Drizzle"),
+        55: ("\U0001F327\uFE0F", "Heavy drizzle"),
+        56: ("\U0001F327\uFE0F", "Freezing drizzle"),
+        57: ("\U0001F327\uFE0F", "Freezing drizzle"),
+        61: ("\U0001F327\uFE0F", "Light rain"),
+        63: ("\U0001F327\uFE0F", "Rain"),
+        65: ("\U0001F327\uFE0F", "Heavy rain"),
+        66: ("\U0001F327\uFE0F", "Freezing rain"),
+        67: ("\U0001F327\uFE0F", "Freezing rain"),
+        71: ("\U0001F328\uFE0F", "Light snow"),
+        73: ("\U0001F328\uFE0F", "Snow"),
+        75: ("\U0001F328\uFE0F", "Heavy snow"),
+        77: ("\u2744\uFE0F", "Snow grains"),
+        80: ("\U0001F326\uFE0F" if is_day else "\U0001F327\uFE0F", "Light showers"),
+        81: ("\U0001F327\uFE0F", "Showers"),
+        82: ("\U0001F327\uFE0F", "Violent showers"),
+        85: ("\U0001F328\uFE0F", "Snow showers"),
+        86: ("\U0001F328\uFE0F", "Heavy snow showers"),
+        95: ("\u26C8\uFE0F", "Thunderstorm"),
+        96: ("\u26C8\uFE0F", "Thunderstorm, hail"),
+        99: ("\u26C8\uFE0F", "Thunderstorm, heavy hail"),
+    }
+
+# ----------------------------- Data fetching ------------------------------ #
+
+def _get_json(url: str, timeout: int = 15):
+    req = Request(url, headers=UA)
+    with urlopen(req, timeout=timeout) as r:
+        return json.loads(r.read().decode("utf-8"))
+
+def fetch_location():
+    """IP-based geolocation (free tier of ip-api.com)."""
+    d = _get_json("http://ip-api.com/json/?fields=status,city,regionName,countryCode,lat,lon")
+    if d.get("status") != "success":
+        raise RuntimeError("Location lookup failed")
+    return {
+        "name": f"{d['city']}, {d['regionName']}" if d["regionName"] else d["city"],
+        "lat": d["lat"], "lon": d["lon"],
+    }
+
+def fetch_weather(lat: float, lon: float):
+    url = (f"https://api.open-meteo.com/v1/forecast"
+           f"?latitude={lat}&longitude={lon}"
+           f"&current=temperature_2m,relative_humidity_2m,apparent_temperature,"
+           f"weather_code,wind_speed_10m,is_day"
+           f"&hourly=temperature_2m,precipitation_probability,weather_code"
+           f"&daily=sunrise,sunset&timezone=auto&forecast_days=2")
+    d = _get_json(url)
+    c = d["current"]
+
+    # Next 4 hourly slots starting from the upcoming hour
+    h = d.get("hourly", {})
+    times = h.get("time", [])
+    pops = h.get("precipitation_probability") or [None] * len(times)
+    idx = next((i for i, t in enumerate(times) if t > c["time"]), max(len(times) - 4, 0))
+    forecast = [{
+        "time": times[i][11:16],
+        "temp": round(h["temperature_2m"][i]),
+        "code": h["weather_code"][i],
+        "pop": pops[i],
+    } for i in range(idx, min(idx + 4, len(times)))]
+
+    def _hhmm(s):
+        return s[11:16] if s else None
+
+    daily = d.get("daily", {})
+    return {
+        "temp": round(c["temperature_2m"]),
+        "feels": round(c["apparent_temperature"]),
+        "humidity": c["relative_humidity_2m"],
+        "wind": round(c["wind_speed_10m"]),
+        "code": c["weather_code"],
+        "is_day": c["is_day"] == 1,
+        "time": c["time"],
+        "sunrise": _hhmm((daily.get("sunrise") or [""])[0]),
+        "sunset": _hhmm((daily.get("sunset") or [""])[0]),
+        "forecast": forecast,
+    }
+
+def load_cache():
+    try:
+        with open(CACHE_FILE, "r", encoding="utf-8") as f:
+            return json.load(f)
+    except Exception:
+        return None
+
+def save_cache(loc, wx):
+    try:
+        with open(CACHE_FILE, "w", encoding="utf-8") as f:
+            json.dump({"location": loc, "weather": wx}, f)
+    except Exception:
+        pass
+
+def load_settings():
+    """Widget settings (currently just the °C/°F unit preference)."""
+    try:
+        with open(SETTINGS_FILE, "r", encoding="utf-8") as f:
+            s = json.load(f)
+    except Exception:
+        s = {}
+    return {"unit": "F" if s.get("unit") == "F" else "C"}
+
+def save_settings(settings):
+    try:
+        with open(SETTINGS_FILE, "w", encoding="utf-8") as f:
+            json.dump(settings, f)
+    except Exception:
+        pass
+
+# ----------------------------- The widget --------------------------------- #
+
+class WeatherWidget:
+    def __init__(self):
+        self.settings = load_settings()
+        self.root = tk.Tk()
+        self.root.title("Weather")
+        self.root.overrideredirect(True)          # frameless, widget-like
+        self.root.attributes("-alpha", 0.96)      # slight transparency
+        try:
+            self.root.attributes("-toolwindow", True)  # hide from taskbar
+        except tk.TclError:
+            pass
+
+        # Position: bottom-right of the screen (like a desktop widget)
+        sw, sh = self.root.winfo_screenwidth(), self.root.winfo_screenheight()
+        x, y = sw - WIDTH - 40, sh - HEIGHT - 90   # above taskbar-ish
+        self.root.geometry(f"{WIDTH}x{HEIGHT}+{x}+{y}")
+
+        # Canvas card background
+        self.canvas = tk.Canvas(self.root, width=WIDTH, height=HEIGHT,
+                                highlightthickness=0, bd=0)
+        self.canvas.pack(fill="both", expand=True)
+        self._round_rect(6, 6, WIDTH - 6, HEIGHT - 6, 18, fill=BG, outline="#34345a")
+
+        self._build_ui()
+        self._bind_events()
+
+        self.data = load_cache()   # show last known data immediately (if any)
+        if self.data:
+            self.render(self.data["location"], self.data["weather"])
+
+        self.q = queue.Queue()
+        self.root.after(100, self._poll_queue)
+        self.refresh()                          # initial fetch
+        self.root.after(REFRESH_MS, self._auto_refresh)
+
+    # ---------- UI construction ----------
+    def _round_rect(self, x1, y1, x2, y2, r, **kw):
+        pts = [x1+r,y1, x2-r,y1, x2,y1, x2,y1+r, x2,y2-r, x2,y2, x2-r,y2,
+               x1+r,y2, x1,y2, x1,y2-r, x1,y1+r, x1,y1]
+        return self.canvas.create_polygon(pts, smooth=True, **kw)
+
+    def _build_ui(self):
+        w = WIDTH - 40
+        # Header: location + refresh button
+        self.loc_lbl = tk.Label(self.root, text="Locating\u2026", anchor="w",
+                                font=("Segoe UI", 10, "bold"), bg=BG, fg=FG_DIM)
+        self.canvas.create_window(20, 22, anchor="nw", window=self.loc_lbl, width=w - 82)
+
+        refresh_btn = tk.Button(self.root, text="\u21bb", command=self.refresh,
+                                font=("Segoe UI", 12), bg=BG_ALT, fg=ACCENT,
+                                activebackground="#2e2e52", activeforeground=ACCENT,
+                                relief="flat", cursor="hand2", bd=0)
+        self.canvas.create_window(WIDTH - 34, 28, anchor="ne", window=refresh_btn,
+                                  width=26, height=26)
+
+        # °C/°F unit toggle (header); the label shows the current unit
+        self.unit_btn = tk.Button(self.root, text=f"\u00b0{self.settings['unit']}",
+                                  command=self._toggle_unit,
+                                  font=("Segoe UI", 11, "bold"), bg=BG_ALT, fg=ACCENT,
+                                  activebackground="#2e2e52", activeforeground=ACCENT,
+                                  relief="flat", cursor="hand2", bd=0)
+        self.canvas.create_window(WIDTH - 68, 28, anchor="ne", window=self.unit_btn,
+                                  width=30, height=26)
+
+        # Big icon + temperature
+        self.icon_lbl = tk.Label(self.root, text="\u26C5", font=("Segoe UI Emoji", 64),
+                                 bg=BG, fg=FG)
+        self.canvas.create_window(WIDTH // 2, 120, window=self.icon_lbl)
+
+        self.temp_lbl = tk.Label(self.root, text="--\u00b0", anchor="center",
+                                 font=("Segoe UI", 48, "bold"), bg=BG, fg=FG)
+        self.canvas.create_window(WIDTH // 2, 205, window=self.temp_lbl)
+
+        self.desc_lbl = tk.Label(self.root, text="", anchor="center",
+                                 font=("Segoe UI", 12), bg=BG, fg=ACCENT)
+        self.canvas.create_window(WIDTH // 2, 248, window=self.desc_lbl)
+
+        self.feels_lbl = tk.Label(self.root, text="", anchor="center",
+                                  font=("Segoe UI", 9), bg=BG, fg=FG_DIM)
+        self.canvas.create_window(WIDTH // 2, 272, window=self.feels_lbl)
+
+        # Sunrise / sunset
+        self.sun_lbl = tk.Label(self.root, text="", anchor="center",
+                                font=("Segoe UI", 9), bg=BG, fg=FG_DIM)
+        self.canvas.create_window(WIDTH // 2, 294, window=self.sun_lbl)
+
+        # Detail panels: humidity + wind
+        inner = tk.Frame(self.root, bg=BG_ALT)
+        self.canvas.create_window(20, 314, anchor="nw", window=inner,
+                                  width=w, height=84)
+        self.hum_val = tk.Label(inner, text="--%", font=("Segoe UI", 10, "bold"),
+                                bg=BG_ALT, fg=FG)
+        self.wind_val = tk.Label(inner, text="-- km/h", font=("Segoe UI", 10, "bold"),
+                                 bg=BG_ALT, fg=FG)
+        inner.grid_columnconfigure(0, weight=1)
+        inner.rowconfigure((0, 1), weight=1)
+        labels = [("Humidity", self.hum_val), ("Wind", self.wind_val)]
+        for row, (name, valw) in enumerate(labels):
+            tk.Label(inner, text=name, font=("Segoe UI", 9), bg=BG_ALT,
+                     fg=FG_DIM).grid(row=row, column=0, padx=(12, 0), sticky="w")
+            valw.grid(row=row, column=1, padx=(0, 12), sticky="e")
+
+        # Forecast row: next hours
+        fc_title = tk.Label(self.root, text="NEXT HOURS", anchor="w",
+                            font=("Segoe UI", 8, "bold"), bg=BG, fg=FG_DIM)
+        self.canvas.create_window(20, 412, anchor="nw", window=fc_title)
+
+        self.fc_time, self.fc_icon, self.fc_temp = [], [], []
+        fw = w / 4
+        for i in range(4):
+            xc = 20 + fw * i + fw / 2
+            t = tk.Label(self.root, text="", font=("Segoe UI", 8), bg=BG, fg=FG_DIM)
+            ic = tk.Label(self.root, text="", font=("Segoe UI Emoji", 16), bg=BG, fg=FG)
+            tp = tk.Label(self.root, text="", font=("Segoe UI", 10, "bold"), bg=BG, fg=FG)
+            self.canvas.create_window(xc, 432, window=t)
+            self.canvas.create_window(xc, 456, window=ic)
+            self.canvas.create_window(xc, 478, window=tp)
+            self.fc_time.append(t); self.fc_icon.append(ic); self.fc_temp.append(tp)
+
+        self.time_lbl = tk.Label(self.root, text="", anchor="center",
+                                 font=("Segoe UI", 8), bg=BG, fg="#5a5a78")
+        self.canvas.create_window(WIDTH // 2, HEIGHT - 16, window=self.time_lbl)
+
+    def _bind_events(self):
+        # Drag to move (frameless windows need manual dragging)
+        for tgt in (self.root, self.canvas):
+            tgt.bind("<Button-1>", self._drag_start)
+            tgt.bind("<B1-Motion>", self._drag_move)
+        # Right-click menu
+        self.menu = tk.Menu(self.root, tearoff=0, bg=BG_ALT, fg=FG,
+                            activebackground=ACCENT, activeforeground="#11112b")
+        self.menu.add_command(label="Refresh now", command=self.refresh)
+        self.menu.add_separator()
+        self.menu.add_command(label="Close widget", command=self.root.destroy)
+        self.root.bind("<Button-3>", self._show_menu)
+        # Double-click = refresh
+        self.root.bind("<Double-Button-1>", lambda e: self.refresh())
+
+    def _drag_start(self, e):
+        self._dx, self._dy = e.x, e.y
+    def _drag_move(self, e):
+        x = self.root.winfo_x() + e.x - self._dx
+        y = self.root.winfo_y() + e.y - self._dy
+        self.root.geometry(f"+{x}+{y}")
+    def _show_menu(self, e):
+        try: self.menu.tk_popup(e.x_root, e.y_root)
+        finally: self.menu.grab_release()
+
+    # ---------- Data ----------
+    def refresh(self):
+        import threading
+        threading.Thread(target=self._fetch_worker, daemon=True).start()
+
+    def _fetch_worker(self):
+        try:
+            loc = fetch_location()
+            wx = fetch_weather(loc["lat"], loc["lon"])
+            save_cache(loc, wx)
+            self.q.put(("ok", (loc, wx)))
+        except (URLError, HTTPError, RuntimeError, KeyError, ValueError, OSError) as e:
+            self.q.put(("err", str(e)))
+
+    def _poll_queue(self):
+        try:
+            while True:
+                kind, payload = self.q.get_nowait()
+                if kind == "ok":
+                    self.render(*payload)
+                else:
+                    self._set_status(f"\u26a0 {payload[:40]}")
+        except queue.Empty:
+            pass
+        self.root.after(100, self._poll_queue)
+
+    def _auto_refresh(self):
+        self.refresh()
+        self.root.after(REFRESH_MS, self._auto_refresh)
+
+    # ---------- Units ----------
+    def _toggle_unit(self):
+        self.settings["unit"] = "F" if self.settings["unit"] == "C" else "C"
+        save_settings(self.settings)
+        self.unit_btn.config(text=f"\u00b0{self.settings['unit']}")
+        if getattr(self, "data", None):
+            loc, wx = self.data["location"], self.data["weather"]
+            self.render(loc, wx)
+
+    def _temp_u(self, t_c):
+        """Celsius -> current display unit (int)."""
+        return round(t_c * 9 / 5 + 32) if self.settings["unit"] == "F" else round(t_c)
+
+    def _wind_text(self, kmh):
+        if self.settings["unit"] == "F":
+            return f"{round(kmh * 0.621371)} mph"
+        return f"{kmh} km/h \u00b7 {round(kmh * 0.54)} kn"
+
+    # ---------- Rendering ----------
+    def render(self, loc, wx):
+        icons = _icons(wx["is_day"])
+        icon, desc = icons.get(wx["code"], ("\u26C5", "Unknown"))
+        self.loc_lbl.config(text=f"\U0001F4CD  {loc['name']}")
+        self.icon_lbl.config(text=icon)
+        self.temp_lbl.config(text=f"{self._temp_u(wx['temp'])}\u00b0")
+        self.desc_lbl.config(text=desc)
+        self.feels_lbl.config(text=f"Feels like {self._temp_u(wx['feels'])}\u00b0{self.settings['unit']}")
+
+        # Sunrise / sunset
+        sr, ss = wx.get("sunrise"), wx.get("sunset")
+        if sr and ss:
+            self.sun_lbl.config(text=f"\U0001F305 {sr}     \U0001F307 {ss}")
+
+        self.hum_val.config(text=f"{wx['humidity']}%")
+        self.wind_val.config(text=self._wind_text(wx["wind"]))
+
+        # Forecast row (next hours)
+        fc = wx.get("forecast", [])
+        icons_day, icons_night = _icons(True), _icons(False)
+        for i in range(4):
+            t_lbl, ic_lbl, tp_lbl = self.fc_time[i], self.fc_icon[i], self.fc_temp[i]
+            if i < len(fc):
+                f = fc[i]
+                hour = int(f["time"][:2])
+                day_icons = icons_day if 6 <= hour < 19 else icons_night
+                ic, _d = day_icons.get(f["code"], ("\u26C5", ""))
+                pop = f.get("pop")
+                t_txt = f["time"] + (f" \u00b7 \U0001F4A7{pop}%" if pop and pop >= 30 else "")
+                t_lbl.config(text=t_txt)
+                ic_lbl.config(text=ic)
+                tp_lbl.config(text=f"{self._temp_u(f['temp'])}\u00b0")
+            else:
+                t_lbl.config(text=""); ic_lbl.config(text=""); tp_lbl.config(text="")
+        try:
+            t = datetime.fromisoformat(wx["time"])
+            self.time_lbl.config(text=f"Updated {t.strftime('%H:%M')} \u00b7 local time")
+        except Exception:
+            self.time_lbl.config(text="")
+
+    def _set_status(self, text):
+        self.loc_lbl.config(text=text)
+
+    def run(self):
+        self.root.mainloop()
+
+
+if __name__ == "__main__":
+    WeatherWidget().run()
