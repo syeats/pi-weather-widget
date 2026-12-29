@@ -119,6 +119,13 @@ try:
 except ImportError:
     _PIL_OK = False
 
+try:
+    import pystray
+    from pystray import MenuItem as _MenuItem, Menu as _Menu
+    _PYSTRAY_OK = True
+except ImportError:
+    _PYSTRAY_OK = False   # no tray support; widget still works fine
+
 # ----------------------------- Data fetching ------------------------------ #
 
 def _get_json(url: str, timeout: int = 15):
@@ -336,7 +343,7 @@ class WeatherWidget:
                                 font=("Segoe UI", 10, "bold"), bg=pal["bg"], fg=pal["fg_dim"])
         self._reg(self.loc_lbl, bg="bg", fg="fg_dim")
         self._loc_win = self.canvas.create_window(
-            20, 22, anchor="nw", window=self.loc_lbl, width=w - 105)
+            20, 22, anchor="nw", window=self.loc_lbl, width=w - 138)
 
         refresh_btn = tk.Button(self.root, text="\u21bb", command=self.refresh,
                                 font=("Segoe UI", 12), bg=pal["bg_alt"], fg=pal["accent"],
@@ -346,6 +353,16 @@ class WeatherWidget:
                   activebackground="active_bg", activeforeground="active_fg")
         self._refresh_win = self.canvas.create_window(
             self.w - 34, 28, anchor="ne", window=refresh_btn, width=26, height=26)
+
+        # "_" minimize-to-tray button (left of the unit toggle)
+        min_btn = tk.Button(self.root, text="_", command=self._minimize_to_tray,
+                            font=("Segoe UI", 11, "bold"), bg=pal["bg_alt"], fg=pal["accent"],
+                            activebackground=pal["active_bg"], activeforeground=pal["active_fg"],
+                            relief="flat", cursor="hand2", bd=0)
+        self._reg(min_btn, bg="bg_alt", fg="accent",
+                  activebackground="active_bg", activeforeground="active_fg")
+        self._min_win = self.canvas.create_window(
+            self.w - 102, 28, anchor="ne", window=min_btn, width=26, height=26)
 
         # °C/°F unit toggle (header); the label shows the current unit
         self.unit_btn = tk.Button(self.root, text=f"\u00b0{self.settings['unit']}",
@@ -471,8 +488,9 @@ class WeatherWidget:
 
         # Header: location label + refresh/unit buttons
         self.canvas.coords(self._loc_win, 20, 22)
-        self.canvas.itemconfigure(self._loc_win, width=inner_w - 105)
+        self.canvas.itemconfigure(self._loc_win, width=inner_w - 138)
         self.canvas.coords(self._refresh_win, w - 34, 28)
+        self.canvas.coords(self._min_win, w - 102, 28)
         self.canvas.coords(self._unit_win, w - 68, 28)
 
         # Top block (centered column)
@@ -520,6 +538,9 @@ class WeatherWidget:
         self.menu.add_command(label="Refresh now", command=self.refresh)
         self.menu.add_command(label="Toggle theme", command=self._toggle_theme)
         self.menu.add_separator()
+        if _PYSTRAY_OK:
+            self.menu.add_command(label="Minimize to Tray",
+                                  command=self._minimize_to_tray)
         self.menu.add_command(label="Close widget", command=self.root.destroy)
         self.root.bind("<Button-3>", self._show_menu)
         # Double-click = refresh
@@ -718,7 +739,70 @@ class WeatherWidget:
     def _set_status(self, text):
         self.loc_lbl.config(text=text)
 
+    # ---------- System tray ----------
+    def _tray_icon_path(self):
+        """PNG path for the tray icon: current weather icon, else partly_cloudy_day."""
+        name = None
+        wx = (self.data or {}).get("weather")
+        if wx:
+            name = _icon_name(wx.get("code", 2), wx.get("is_day", True))
+        for cand in ([name] if name else []) + ["partly_cloudy_day"]:
+            path = os.path.join(ICON_DIR, f"{cand}.png")
+            if os.path.exists(path):
+                return path
+        return None
+
+    def _minimize_to_tray(self):
+        """Hide the window and show the tray icon (no-op without pystray)."""
+        self.root.withdraw()
+        if not _PYSTRAY_OK:
+            return
+        try:
+            if self._tray_icon is None:
+                img = Image.open(self._tray_icon_path()) if _PIL_OK else None
+                self._tray_icon = pystray.Icon(
+                    "weather_widget",
+                    img,
+                    "Weather Widget",
+                    _Menu(
+                        _MenuItem("Show Weather", self._tray_show, default=True),
+                        _MenuItem("Quit", self._tray_quit),
+                    ),
+                )
+                threading.Thread(target=self._tray_icon.run, daemon=True).start()
+            else:
+                self._tray_icon.visible = True
+        except Exception:
+            # Tray failed to start -> bring the window back rather than lose it
+            self.root.deiconify()
+
+    def _tray_show(self):
+        """pystray callback: marshal restore onto the Tk thread."""
+        self.root.after(0, self._restore_from_tray)
+
+    def _tray_quit(self):
+        """pystray callback: marshal quit onto the Tk thread."""
+        self.root.after(0, self._quit_all)
+
+    def _restore_from_tray(self):
+        if self._tray_icon is not None:
+            try:
+                self._tray_icon.visible = False
+            except Exception:
+                pass
+        self.root.deiconify()
+
+    def _quit_all(self):
+        if self._tray_icon is not None:
+            try:
+                self._tray_icon.stop()
+            except Exception:
+                pass
+        self.root.destroy()
+
     def run(self):
+        import threading
+        self._tray_icon = None       # pystray.Icon, created on first minimize
         self.root.mainloop()
 
 
