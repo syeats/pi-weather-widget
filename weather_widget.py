@@ -26,7 +26,7 @@ BG_ALT      = "#24243e"   # inner panel
 FG          = "#eaeaf2"   # main text
 FG_DIM      = "#9a9ab0"   # secondary text
 ACCENT      = "#7aa2f7"   # accent color
-WIDTH, HEIGHT = 300, 510  # widget size (px)
+WIDTH, HEIGHT = 300, 600  # widget size (px)
 REFRESH_MS   = 10 * 60 * 1000          # auto-refresh interval: 10 min
 CACHE_FILE   = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                             "weather_cache.json")
@@ -94,7 +94,8 @@ def fetch_weather(lat: float, lon: float):
            f"&current=temperature_2m,relative_humidity_2m,apparent_temperature,"
            f"weather_code,wind_speed_10m,is_day"
            f"&hourly=temperature_2m,precipitation_probability,weather_code"
-           f"&daily=sunrise,sunset&timezone=auto&forecast_days=2")
+           f"&daily=sunrise,sunset,weather_code,temperature_2m_max,temperature_2m_min"
+           f"&timezone=auto&forecast_days=6")
     d = _get_json(url)
     c = d["current"]
 
@@ -114,6 +115,17 @@ def fetch_weather(lat: float, lon: float):
         return s[11:16] if s else None
 
     daily = d.get("daily", {})
+
+    # First 5 days: date, code, max/min temps (Celsius; converted at display time)
+    dtimes = daily.get("time", [])
+    dcodes = daily.get("weather_code") or [None] * len(dtimes)
+    daily5 = [{
+        "date": dtimes[i],
+        "code": dcodes[i],
+        "tmax": round(daily["temperature_2m_max"][i]),
+        "tmin": round(daily["temperature_2m_min"][i]),
+    } for i in range(min(5, len(dtimes)))]
+
     return {
         "temp": round(c["temperature_2m"]),
         "feels": round(c["apparent_temperature"]),
@@ -125,6 +137,7 @@ def fetch_weather(lat: float, lon: float):
         "sunrise": _hhmm((daily.get("sunrise") or [""])[0]),
         "sunset": _hhmm((daily.get("sunset") or [""])[0]),
         "forecast": forecast,
+        "daily5": daily5,
     }
 
 def load_cache():
@@ -264,7 +277,7 @@ class WeatherWidget:
         # Forecast row: next hours
         fc_title = tk.Label(self.root, text="NEXT HOURS", anchor="w",
                             font=("Segoe UI", 8, "bold"), bg=BG, fg=FG_DIM)
-        self.canvas.create_window(20, 412, anchor="nw", window=fc_title)
+        self.canvas.create_window(20, 416, anchor="nw", window=fc_title)
 
         self.fc_time, self.fc_icon, self.fc_temp = [], [], []
         fw = w / 4
@@ -273,10 +286,23 @@ class WeatherWidget:
             t = tk.Label(self.root, text="", font=("Segoe UI", 8), bg=BG, fg=FG_DIM)
             ic = tk.Label(self.root, text="", font=("Segoe UI Emoji", 16), bg=BG, fg=FG)
             tp = tk.Label(self.root, text="", font=("Segoe UI", 10, "bold"), bg=BG, fg=FG)
-            self.canvas.create_window(xc, 432, window=t)
-            self.canvas.create_window(xc, 456, window=ic)
-            self.canvas.create_window(xc, 478, window=tp)
+            self.canvas.create_window(xc, 442, window=t)
+            self.canvas.create_window(xc, 462, window=ic)
+            self.canvas.create_window(xc, 482, window=tp)
             self.fc_time.append(t); self.fc_icon.append(ic); self.fc_temp.append(tp)
+
+        # 5-day forecast row
+        self.d5_day, self.d5_icon, self.d5_temp = [], [], []
+        dw = w / 5
+        for i in range(5):
+            xc = 20 + dw * i + dw / 2
+            day = tk.Label(self.root, text="", font=("Segoe UI", 8), bg=BG, fg=FG_DIM)
+            ic = tk.Label(self.root, text="", font=("Segoe UI Emoji", 14), bg=BG, fg=FG)
+            tp = tk.Label(self.root, text="", font=("Segoe UI", 9, "bold"), bg=BG, fg=FG)
+            self.canvas.create_window(xc, 548, window=day)
+            self.canvas.create_window(xc, 568, window=ic)
+            self.canvas.create_window(xc, 588, window=tp)
+            self.d5_day.append(day); self.d5_icon.append(ic); self.d5_temp.append(tp)
 
         self.time_lbl = tk.Label(self.root, text="", anchor="center",
                                  font=("Segoe UI", 8), bg=BG, fg="#5a5a78")
@@ -390,6 +416,24 @@ class WeatherWidget:
                 tp_lbl.config(text=f"{self._temp_u(f['temp'])}\u00b0")
             else:
                 t_lbl.config(text=""); ic_lbl.config(text=""); tp_lbl.config(text="")
+        # 5-day row (weekday / "Today", icon, max°/min°)
+        daily = wx.get("daily5", [])
+        day_icons = _icons(True)          # day icons read better on a daily strip
+        today = datetime.now().date()
+        for i in range(5):
+            if i < len(daily):
+                dd = datetime.strptime(daily[i]["date"], "%Y-%m-%d").date()
+                ic, _d = day_icons.get(daily[i]["code"], ("\u26C5", ""))
+                self.d5_day[i].config(text="Today" if dd == today else dd.strftime("%a"))
+                self.d5_icon[i].config(text=ic)
+                self.d5_temp[i].config(
+                    text=f"{self._temp_u(daily[i]['tmax'])}\u00b0/"
+                         f"{self._temp_u(daily[i]['tmin'])}\u00b0")
+            else:
+                self.d5_day[i].config(text="")
+                self.d5_icon[i].config(text="")
+                self.d5_temp[i].config(text="")
+
         try:
             t = datetime.fromisoformat(wx["time"])
             self.time_lbl.config(text=f"Updated {t.strftime('%H:%M')} \u00b7 local time")
