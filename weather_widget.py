@@ -25,6 +25,7 @@ WIDTH, HEIGHT = 300, 630  # widget size (px)
 MIN_W, MIN_H = 260, 580   # minimum resizable size
 RESIZE_MARGIN = 8         # px hit margin for resize edges/corner
 REFRESH_MS   = 10 * 60 * 1000          # auto-refresh interval: 10 min
+ICON_DIR     = os.path.join(os.path.dirname(os.path.abspath(__file__)), "icons")
 CACHE_FILE   = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                             "weather_cache.json")
 SETTINGS_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)),
@@ -92,6 +93,31 @@ def _icons(is_day: bool):
         96: ("\u26C8\uFE0F", "Thunderstorm, hail"),
         99: ("\u26C8\uFE0F", "Thunderstorm, heavy hail"),
     }
+
+# WMO weather code -> PNG icon name in icons/ (day variants where relevant)
+def _icon_name(code, is_day):
+    if code in (0, 1):
+        return "sun" if is_day else "moon"
+    if code == 2:
+        return "partly_cloudy_day" if is_day else "partly_cloudy_night"
+    if code == 3:
+        return "cloudy"
+    if code in (45, 48):
+        return "fog"
+    if code in (51, 53, 55, 56, 57, 61, 63, 65, 66, 67,
+                80, 81, 82):
+        return "rain"
+    if code in (71, 73, 75, 77, 85, 86):
+        return "snow"
+    if code in (95, 96, 99):
+        return "storm"
+    return None
+
+try:
+    from PIL import Image, ImageTk
+    _PIL_OK = True
+except ImportError:
+    _PIL_OK = False
 
 # ----------------------------- Data fetching ------------------------------ #
 
@@ -242,6 +268,9 @@ class WeatherWidget:
                                 highlightthickness=0, bd=0)
         self.canvas.pack(fill="both", expand=True)
         self._themed = []   # (widget, {tk_prop: palette_role}) for live re-theming
+        # 3D PNG icons: name -> PhotoImage(s). Cached on self so they are not GC'd.
+        self._icon_imgs = {}      # "hero"/"small" -> {name: ImageTk.PhotoImage}
+        self._load_icons()
         self._bg_id = self.canvas.create_polygon(
             self._round_rect_pts(6, 6, self.w - 6, self.h - 6, 18),
             smooth=True, fill=self.pal["bg"], outline=self.pal["outline"])
@@ -264,6 +293,29 @@ class WeatherWidget:
         """Point list for a rounded-rectangle polygon."""
         return [x1+r,y1, x2-r,y1, x2,y1, x2,y1+r, x2,y2-r, x2,y2, x2-r,y2,
                 x1+r,y2, x1,y2, x1,y2-r, x1,y1+r, x1,y1]
+
+    def _load_icons(self):
+        """Load icons/*.png via Pillow, resized to hero (96px) and row (28px)."""
+        if not _PIL_OK:
+            return
+        for size_key, px in (("hero", 96), ("small", 28)):
+            self._icon_imgs[size_key] = {}
+            for name in ("sun", "moon", "partly_cloudy_day", "partly_cloudy_night",
+                         "cloudy", "fog", "rain", "snow", "storm"):
+                path = os.path.join(ICON_DIR, f"{name}.png")
+                try:
+                    img = Image.open(path).convert("RGBA").resize((px, px), Image.LANCZOS)
+                    self._icon_imgs[size_key][name] = ImageTk.PhotoImage(img, master=self.root)
+                except Exception:
+                    pass   # missing/corrupt PNG -> emoji fallback
+
+    def _set_icon(self, label, size_key, name, emoji):
+        """Show the 3D icon if loaded, otherwise fall back to the emoji."""
+        img = self._icon_imgs.get(size_key, {}).get(name) if name else None
+        if img is not None:
+            label.config(image=img, text="")
+        else:
+            label.config(image="", text=emoji)
 
     def _reg(self, widget, **roles):
         """Register a widget so _apply_theme can re-color it on theme change.
@@ -606,7 +658,7 @@ class WeatherWidget:
         icons = _icons(wx["is_day"])
         icon, desc = icons.get(wx["code"], ("\u26C5", "Unknown"))
         self.loc_lbl.config(text=f"\U0001F4CD  {loc['name']}")
-        self.icon_lbl.config(text=icon)
+        self._set_icon(self.icon_lbl, "hero", _icon_name(wx["code"], wx["is_day"]), icon)
         self.temp_lbl.config(text=f"{self._temp_u(wx['temp'])}\u00b0")
         self.desc_lbl.config(text=desc)
         self.feels_lbl.config(text=f"Feels like {self._temp_u(wx['feels'])}\u00b0{self.settings['unit']}")
@@ -629,13 +681,15 @@ class WeatherWidget:
                 hour = int(f["time"][:2])
                 day_icons = icons_day if 6 <= hour < 19 else icons_night
                 ic, _d = day_icons.get(f["code"], ("\u26C5", ""))
+                is_slot_day = 6 <= hour < 19
+                self._set_icon(ic_lbl, "small",
+                               _icon_name(f["code"], is_slot_day), ic)
                 pop = f.get("pop")
                 t_txt = f["time"] + (f" \u00b7 \U0001F4A7{pop}%" if pop and pop >= 30 else "")
                 t_lbl.config(text=t_txt)
-                ic_lbl.config(text=ic)
                 tp_lbl.config(text=f"{self._temp_u(f['temp'])}\u00b0")
             else:
-                t_lbl.config(text=""); ic_lbl.config(text=""); tp_lbl.config(text="")
+                t_lbl.config(text=""); ic_lbl.config(image="", text=""); tp_lbl.config(text="")
         # 5-day row (weekday / "Today", icon, max°/min°)
         daily = wx.get("daily5", [])
         day_icons = _icons(True)          # day icons read better on a daily strip
@@ -645,13 +699,14 @@ class WeatherWidget:
                 dd = datetime.strptime(daily[i]["date"], "%Y-%m-%d").date()
                 ic, _d = day_icons.get(daily[i]["code"], ("\u26C5", ""))
                 self.d5_day[i].config(text="Today" if dd == today else dd.strftime("%a"))
-                self.d5_icon[i].config(text=ic)
+                self._set_icon(self.d5_icon[i], "small",
+                               _icon_name(daily[i]["code"], True), ic)
                 self.d5_temp[i].config(
                     text=f"{self._temp_u(daily[i]['tmax'])}\u00b0/"
                          f"{self._temp_u(daily[i]['tmin'])}\u00b0")
             else:
                 self.d5_day[i].config(text="")
-                self.d5_icon[i].config(text="")
+                self.d5_icon[i].config(image="", text="")
                 self.d5_temp[i].config(text="")
 
         try:
