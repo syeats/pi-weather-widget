@@ -1,4 +1,11 @@
+__pycache__/
+*.py[cod]
+build/
+dist/
+*.egg-info/
+.venv/
+
+# legacy local data files (now stored in %LOCALAPPDATA%\PiWeatherWidget)
 weather_cache.json
 widget_settings.json
 widget_err.log
-__pycache__/

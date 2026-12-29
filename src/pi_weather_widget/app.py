@@ -8,7 +8,8 @@ A lightweight, always-on-top desktop widget showing current local weather.
 - Refreshes automatically every 10 minutes
 - Drag the card to move it; right-click for menu; double-click to refresh
 
-Run with:  pythonw weather_widget.py     (no console window)
+Run with:  pi-weather-widget            (installed entry point)
+           pythonw -m pi_weather_widget.app   (from source, no console)
 """
 
 import json
@@ -28,13 +29,17 @@ WIDTH, HEIGHT = 300, 630  # widget size (px)
 MIN_W, MIN_H = 260, 580   # minimum resizable size
 RESIZE_MARGIN = 8         # px hit margin for resize edges/corner
 REFRESH_MS   = 10 * 60 * 1000          # auto-refresh interval: 10 min
-ICON_DIR     = os.path.join(os.path.dirname(os.path.abspath(__file__)), "icons")
-CACHE_FILE   = os.path.join(os.path.dirname(os.path.abspath(__file__)),
-                            "weather_cache.json")
-SETTINGS_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)),
-                             "widget_settings.json")
-ERR_LOG_FILE  = os.path.join(os.path.dirname(os.path.abspath(__file__)),
-                             "widget_err.log")
+
+ICONS_DIR    = os.path.join(os.path.dirname(os.path.abspath(__file__)), "icons")
+
+# Per-user data lives in %LOCALAPPDATA%\PiWeatherWidget (created automatically)
+APP_DATA_DIR = os.path.join(os.environ.get("LOCALAPPDATA",
+                                           os.path.expanduser("~")),
+                            "PiWeatherWidget")
+os.makedirs(APP_DATA_DIR, exist_ok=True)
+CACHE_FILE    = os.path.join(APP_DATA_DIR, "weather_cache.json")
+SETTINGS_FILE = os.path.join(APP_DATA_DIR, "widget_settings.json")
+ERR_LOG_FILE  = os.path.join(APP_DATA_DIR, "widget_err.log")
 
 # ----------------------------- Color palettes ---------------------------- #
 
@@ -314,7 +319,7 @@ class WeatherWidget:
             self._icon_imgs[size_key] = {}
             for name in ("sun", "moon", "partly_cloudy_day", "partly_cloudy_night",
                          "cloudy", "fog", "rain", "snow", "storm"):
-                path = os.path.join(ICON_DIR, f"{name}.png")
+                path = os.path.join(ICONS_DIR, f"{name}.png")
                 try:
                     img = Image.open(path).convert("RGBA").resize((px, px), Image.LANCZOS)
                     self._icon_imgs[size_key][name] = ImageTk.PhotoImage(img, master=self.root)
@@ -751,7 +756,7 @@ class WeatherWidget:
         if wx:
             name = _icon_name(wx.get("code", 2), wx.get("is_day", True))
         for cand in ([name] if name else []) + ["partly_cloudy_day"]:
-            path = os.path.join(ICON_DIR, f"{cand}.png")
+            path = os.path.join(ICONS_DIR, f"{cand}.png")
             if os.path.exists(path):
                 return path
         return None
@@ -867,5 +872,10 @@ class WeatherWidget:
         self.root.mainloop()
 
 
-if __name__ == "__main__":
+def main():
+    """Entry point for the installed `pi-weather-widget` command."""
     WeatherWidget().run()
+
+
+if __name__ == "__main__":
+    main()
