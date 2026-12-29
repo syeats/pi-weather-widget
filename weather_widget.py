@@ -27,6 +27,8 @@ FG          = "#eaeaf2"   # main text
 FG_DIM      = "#9a9ab0"   # secondary text
 ACCENT      = "#7aa2f7"   # accent color
 WIDTH, HEIGHT = 300, 630  # widget size (px)
+MIN_W, MIN_H = 260, 580   # minimum resizable size
+RESIZE_MARGIN = 8         # px hit margin for resize edges/corner
 REFRESH_MS   = 10 * 60 * 1000          # auto-refresh interval: 10 min
 CACHE_FILE   = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                             "weather_cache.json")
@@ -175,6 +177,7 @@ def save_settings(settings):
 class WeatherWidget:
     def __init__(self):
         self.settings = load_settings()
+        self.w, self.h = WIDTH, HEIGHT          # current widget size (px)
         self.root = tk.Tk()
         self.root.title("Weather")
         self.root.overrideredirect(True)          # frameless, widget-like
@@ -186,17 +189,20 @@ class WeatherWidget:
 
         # Position: bottom-right of the screen (like a desktop widget)
         sw, sh = self.root.winfo_screenwidth(), self.root.winfo_screenheight()
-        x, y = sw - WIDTH - 40, sh - HEIGHT - 90   # above taskbar-ish
-        self.root.geometry(f"{WIDTH}x{HEIGHT}+{x}+{y}")
+        x, y = sw - self.w - 40, sh - self.h - 90   # above taskbar-ish
+        self.root.geometry(f"{self.w}x{self.h}+{x}+{y}")
 
         # Canvas card background
-        self.canvas = tk.Canvas(self.root, width=WIDTH, height=HEIGHT,
+        self.canvas = tk.Canvas(self.root, width=self.w, height=self.h,
                                 highlightthickness=0, bd=0)
         self.canvas.pack(fill="both", expand=True)
-        self._round_rect(6, 6, WIDTH - 6, HEIGHT - 6, 18, fill=BG, outline="#34345a")
+        self._bg_id = self.canvas.create_polygon(
+            self._round_rect_pts(6, 6, self.w - 6, self.h - 6, 18),
+            smooth=True, fill=BG, outline="#34345a")
 
         self._build_ui()
         self._bind_events()
+        self._resize = None                      # active resize drag (zone/start info)
 
         self.data = load_cache()   # show last known data immediately (if any)
         if self.data:
@@ -208,24 +214,25 @@ class WeatherWidget:
         self.root.after(REFRESH_MS, self._auto_refresh)
 
     # ---------- UI construction ----------
-    def _round_rect(self, x1, y1, x2, y2, r, **kw):
-        pts = [x1+r,y1, x2-r,y1, x2,y1, x2,y1+r, x2,y2-r, x2,y2, x2-r,y2,
-               x1+r,y2, x1,y2, x1,y2-r, x1,y1+r, x1,y1]
-        return self.canvas.create_polygon(pts, smooth=True, **kw)
+    def _round_rect_pts(self, x1, y1, x2, y2, r):
+        """Point list for a rounded-rectangle polygon."""
+        return [x1+r,y1, x2-r,y1, x2,y1, x2,y1+r, x2,y2-r, x2,y2, x2-r,y2,
+                x1+r,y2, x1,y2, x1,y2-r, x1,y1+r, x1,y1]
 
     def _build_ui(self):
-        w = WIDTH - 40
+        w = self.w - 40
         # Header: location + refresh button
         self.loc_lbl = tk.Label(self.root, text="Locating\u2026", anchor="w",
                                 font=("Segoe UI", 10, "bold"), bg=BG, fg=FG_DIM)
-        self.canvas.create_window(20, 22, anchor="nw", window=self.loc_lbl, width=w - 105)
+        self._loc_win = self.canvas.create_window(
+            20, 22, anchor="nw", window=self.loc_lbl, width=w - 105)
 
         refresh_btn = tk.Button(self.root, text="\u21bb", command=self.refresh,
                                 font=("Segoe UI", 12), bg=BG_ALT, fg=ACCENT,
                                 activebackground="#2e2e52", activeforeground=ACCENT,
                                 relief="flat", cursor="hand2", bd=0)
-        self.canvas.create_window(WIDTH - 34, 28, anchor="ne", window=refresh_btn,
-                                  width=26, height=26)
+        self._refresh_win = self.canvas.create_window(
+            self.w - 34, 28, anchor="ne", window=refresh_btn, width=26, height=26)
 
         # °C/°F unit toggle (header); the label shows the current unit
         self.unit_btn = tk.Button(self.root, text=f"\u00b0{self.settings['unit']}",
@@ -233,35 +240,40 @@ class WeatherWidget:
                                   font=("Segoe UI", 11, "bold"), bg=BG_ALT, fg=ACCENT,
                                   activebackground="#2e2e52", activeforeground=ACCENT,
                                   relief="flat", cursor="hand2", bd=0)
-        self.canvas.create_window(WIDTH - 68, 28, anchor="ne", window=self.unit_btn,
-                                  width=30, height=26)
+        self._unit_win = self.canvas.create_window(
+            self.w - 68, 28, anchor="ne", window=self.unit_btn, width=30, height=26)
 
         # Big icon + temperature
         self.icon_lbl = tk.Label(self.root, text="\u26C5", font=("Segoe UI Emoji", 64),
                                  bg=BG, fg=FG)
-        self.canvas.create_window(WIDTH // 2, 120, window=self.icon_lbl)
+        self._icon_win = self.canvas.create_window(self.w // 2, 120,
+                                                   window=self.icon_lbl)
 
         self.temp_lbl = tk.Label(self.root, text="--\u00b0", anchor="center",
                                  font=("Segoe UI", 48, "bold"), bg=BG, fg=FG)
-        self.canvas.create_window(WIDTH // 2, 205, window=self.temp_lbl)
+        self._temp_win = self.canvas.create_window(self.w // 2, 205,
+                                                   window=self.temp_lbl)
 
         self.desc_lbl = tk.Label(self.root, text="", anchor="center",
                                  font=("Segoe UI", 12), bg=BG, fg=ACCENT)
-        self.canvas.create_window(WIDTH // 2, 248, window=self.desc_lbl)
+        self._desc_win = self.canvas.create_window(self.w // 2, 248,
+                                                   window=self.desc_lbl)
 
         self.feels_lbl = tk.Label(self.root, text="", anchor="center",
                                   font=("Segoe UI", 9), bg=BG, fg=FG_DIM)
-        self.canvas.create_window(WIDTH // 2, 272, window=self.feels_lbl)
+        self._feels_win = self.canvas.create_window(self.w // 2, 272,
+                                                    window=self.feels_lbl)
 
         # Sunrise / sunset
         self.sun_lbl = tk.Label(self.root, text="", anchor="center",
                                 font=("Segoe UI", 9), bg=BG, fg=FG_DIM)
-        self.canvas.create_window(WIDTH // 2, 294, window=self.sun_lbl)
+        self._sun_win = self.canvas.create_window(self.w // 2, 294,
+                                                  window=self.sun_lbl)
 
         # Detail panels: humidity + wind
         inner = tk.Frame(self.root, bg=BG_ALT)
-        self.canvas.create_window(20, 314, anchor="nw", window=inner,
-                                  width=w, height=84)
+        self._detail_win = self.canvas.create_window(
+            20, 314, anchor="nw", window=inner, width=w, height=84)
         self.hum_val = tk.Label(inner, text="--%", font=("Segoe UI", 10, "bold"),
                                 bg=BG_ALT, fg=FG)
         self.wind_val = tk.Label(inner, text="-- km/h", font=("Segoe UI", 10, "bold"),
@@ -277,42 +289,97 @@ class WeatherWidget:
         # Forecast row: next hours
         fc_title = tk.Label(self.root, text="NEXT HOURS", anchor="w",
                             font=("Segoe UI", 8, "bold"), bg=BG, fg=FG_DIM)
-        self.canvas.create_window(20, 416, anchor="nw", window=fc_title)
+        self._fc_title_win = self.canvas.create_window(
+            20, 416, anchor="nw", window=fc_title)
 
         self.fc_time, self.fc_icon, self.fc_temp = [], [], []
+        self._fc_cols = []   # list of per-column canvas item id lists [time, icon, temp]
         fw = w / 4
         for i in range(4):
             xc = 20 + fw * i + fw / 2
             t = tk.Label(self.root, text="", font=("Segoe UI", 8), bg=BG, fg=FG_DIM)
             ic = tk.Label(self.root, text="", font=("Segoe UI Emoji", 14), bg=BG, fg=FG)
             tp = tk.Label(self.root, text="", font=("Segoe UI", 10, "bold"), bg=BG, fg=FG)
-            self.canvas.create_window(xc, 444, window=t)
-            self.canvas.create_window(xc, 472, window=ic)
-            self.canvas.create_window(xc, 500, window=tp)
+            self._fc_cols.append([self.canvas.create_window(xc, 444, window=t),
+                                  self.canvas.create_window(xc, 472, window=ic),
+                                  self.canvas.create_window(xc, 500, window=tp)])
             self.fc_time.append(t); self.fc_icon.append(ic); self.fc_temp.append(tp)
 
         # 5-day forecast row
         self.d5_day, self.d5_icon, self.d5_temp = [], [], []
+        self._d5_cols = []   # list of per-column canvas item id lists [day, icon, temp]
         dw = w / 5
         for i in range(5):
             xc = 20 + dw * i + dw / 2
             day = tk.Label(self.root, text="", font=("Segoe UI", 8), bg=BG, fg=FG_DIM)
             ic = tk.Label(self.root, text="", font=("Segoe UI Emoji", 14), bg=BG, fg=FG)
             tp = tk.Label(self.root, text="", font=("Segoe UI", 9, "bold"), bg=BG, fg=FG)
-            self.canvas.create_window(xc, 530, window=day)
-            self.canvas.create_window(xc, 558, window=ic)
-            self.canvas.create_window(xc, 586, window=tp)
+            self._d5_cols.append([self.canvas.create_window(xc, 530, window=day),
+                                  self.canvas.create_window(xc, 558, window=ic),
+                                  self.canvas.create_window(xc, 586, window=tp)])
             self.d5_day.append(day); self.d5_icon.append(ic); self.d5_temp.append(tp)
 
         self.time_lbl = tk.Label(self.root, text="", anchor="center",
                                  font=("Segoe UI", 8), bg=BG, fg="#5a5a78")
-        self.canvas.create_window(WIDTH // 2, HEIGHT - 16, window=self.time_lbl)
+        self._time_win = self.canvas.create_window(self.w // 2, self.h - 16,
+                                                   window=self.time_lbl)
+
+        # Position everything based on current size (idempotent)
+        self._layout()
+
+    def _layout(self):
+        """Reposition every element for the current self.w / self.h."""
+        w, h = self.w, self.h
+        inner_w = w - 40                    # panel/margin width used everywhere
+        cx = w // 2                        # horizontal center for top elements
+
+        # Background card
+        self.canvas.coords(self._bg_id, *self._round_rect_pts(6, 6, w - 6, h - 6, 18))
+
+        # Header: location label + refresh/unit buttons
+        self.canvas.coords(self._loc_win, 20, 22)
+        self.canvas.itemconfigure(self._loc_win, width=inner_w - 105)
+        self.canvas.coords(self._refresh_win, w - 34, 28)
+        self.canvas.coords(self._unit_win, w - 68, 28)
+
+        # Top block (centered column)
+        for item, y in ((self._icon_win, 120), (self._temp_win, 205),
+                        (self._desc_win, 248), (self._feels_win, 272),
+                        (self._sun_win, 294)):
+            self.canvas.coords(item, cx, y)
+
+        # Detail panels (humidity + wind)
+        self.canvas.coords(self._detail_win, 20, 314)
+        self.canvas.itemconfigure(self._detail_win, width=inner_w, height=84)
+
+        # NEXT HOURS title + 4 hourly columns spanning inner_w
+        self.canvas.coords(self._fc_title_win, 20, 416)
+        fw = inner_w / 4
+        for i, col in enumerate(self._fc_cols):
+            xc = 20 + fw * i + fw / 2
+            self.canvas.coords(col[0], xc, 444)   # time
+            self.canvas.coords(col[1], xc, 472)   # icon
+            self.canvas.coords(col[2], xc, 500)   # temp
+
+        # 5 daily columns spanning inner_w
+        dw = inner_w / 5
+        for i, col in enumerate(self._d5_cols):
+            xc = 20 + dw * i + dw / 2
+            self.canvas.coords(col[0], xc, 530)   # day
+            self.canvas.coords(col[1], xc, 558)   # icon
+            self.canvas.coords(col[2], xc, 586)   # temp
+
+        # Footer ("Updated …") anchored to the bottom
+        self.canvas.coords(self._time_win, cx, h - 16)
 
     def _bind_events(self):
-        # Drag to move (frameless windows need manual dragging)
+        # Drag to move / drag edges & corner to resize (frameless window)
         for tgt in (self.root, self.canvas):
             tgt.bind("<Button-1>", self._drag_start)
             tgt.bind("<B1-Motion>", self._drag_move)
+            tgt.bind("<ButtonRelease-1>", self._drag_end)
+            tgt.bind("<Motion>", self._hover_cursor)
+            tgt.bind("<Leave>", lambda e: self.root.config(cursor=""))
         # Right-click menu
         self.menu = tk.Menu(self.root, tearoff=0, bg=BG_ALT, fg=FG,
                             activebackground=ACCENT, activeforeground="#11112b")
@@ -323,12 +390,56 @@ class WeatherWidget:
         # Double-click = refresh
         self.root.bind("<Double-Button-1>", lambda e: self.refresh())
 
+    # ---------- Resize / move ----------
+    def _resize_zone(self, x, y):
+        """Which resize zone (if any) contains point (x, y) in widget coords."""
+        near_r = x >= self.w - RESIZE_MARGIN
+        near_b = y >= self.h - RESIZE_MARGIN
+        if near_r and near_b:
+            return "se"                          # bottom-right corner
+        if near_r:
+            return "e"                           # right edge
+        if near_b:
+            return "s"                           # bottom edge
+        return None
+
+    def _hover_cursor(self, e):
+        zone = self._resize_zone(e.x, e.y)
+        cur = {"se": "size_nw_se", "e": "sb_h_double_arrow",
+               "s": "sb_v_double_arrow"}.get(zone, "")
+        self.root.config(cursor=cur)
+
+    def _apply_resize(self, nw, nh):
+        """Apply a new widget size: state, window geometry, canvas, layout."""
+        self.w, self.h = max(MIN_W, nw), max(MIN_H, nh)
+        self.root.geometry(f"{self.w}x{self.h}")   # keep top-left anchor
+        self.canvas.config(width=self.w, height=self.h)
+        self._layout()
+
     def _drag_start(self, e):
-        self._dx, self._dy = e.x, e.y
+        zone = self._resize_zone(e.x, e.y)
+        if zone:
+            self._resize = (zone, e.x_root, e.y_root, self.w, self.h)
+        else:
+            self._dx, self._dy = e.x, e.y
+
     def _drag_move(self, e):
-        x = self.root.winfo_x() + e.x - self._dx
-        y = self.root.winfo_y() + e.y - self._dy
-        self.root.geometry(f"+{x}+{y}")
+        if self._resize is None:                 # plain drag-to-move
+            x = self.root.winfo_x() + e.x - self._dx
+            y = self.root.winfo_y() + e.y - self._dy
+            self.root.geometry(f"+{x}+{y}")
+            return
+        zone, sx, sy, sw, sh = self._resize
+        nw, nh = sw, sh                          # right/bottom edge drag only
+        if zone in ("e", "se"):
+            nw = sw + (e.x_root - sx)
+        if zone in ("s", "se"):
+            nh = sh + (e.y_root - sy)
+        self._apply_resize(nw, nh)
+
+    def _drag_end(self, e):
+        self._resize = None
+
     def _show_menu(self, e):
         try: self.menu.tk_popup(e.x_root, e.y_root)
         finally: self.menu.grab_release()
