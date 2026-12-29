@@ -21,11 +21,6 @@ from urllib.error import URLError, HTTPError
 
 # ----------------------------- Configuration ------------------------------ #
 
-BG          = "#1b1b2f"   # card background
-BG_ALT      = "#24243e"   # inner panel
-FG          = "#eaeaf2"   # main text
-FG_DIM      = "#9a9ab0"   # secondary text
-ACCENT      = "#7aa2f7"   # accent color
 WIDTH, HEIGHT = 300, 630  # widget size (px)
 MIN_W, MIN_H = 260, 580   # minimum resizable size
 RESIZE_MARGIN = 8         # px hit margin for resize edges/corner
@@ -191,7 +186,23 @@ def load_settings():
     theme = s.get("theme", "dark")
     if theme not in THEMES:
         theme = "dark"
-    return {"unit": "F" if s.get("unit") == "F" else "C", "theme": theme}
+
+    def _int_or(key, default):
+        try:
+            return int(s[key])
+        except (KeyError, TypeError, ValueError):
+            return default
+
+    w = max(MIN_W, _int_or("w", WIDTH))
+    h = max(MIN_H, _int_or("h", HEIGHT))
+    x = s.get("x")
+    y = s.get("y")
+    try:
+        x, y = int(x), int(y)
+    except (TypeError, ValueError):
+        x = y = None                      # no saved position -> default placement
+    return {"unit": "F" if s.get("unit") == "F" else "C", "theme": theme,
+            "w": w, "h": h, "x": x, "y": y}
 
 def save_settings(settings):
     try:
@@ -206,7 +217,7 @@ class WeatherWidget:
     def __init__(self):
         self.settings = load_settings()
         self.pal = THEMES[self.settings["theme"]]
-        self.w, self.h = WIDTH, HEIGHT          # current widget size (px)
+        self.w, self.h = self.settings["w"], self.settings["h"]  # saved size
         self.root = tk.Tk()
         self.root.title("Weather")
         self.root.overrideredirect(True)          # frameless, widget-like
@@ -216,9 +227,14 @@ class WeatherWidget:
         except tk.TclError:
             pass
 
-        # Position: bottom-right of the screen (like a desktop widget)
+        # Position: saved spot if available, else bottom-right of the screen
         sw, sh = self.root.winfo_screenwidth(), self.root.winfo_screenheight()
-        x, y = sw - self.w - 40, sh - self.h - 90   # above taskbar-ish
+        x, y = self.settings["x"], self.settings["y"]
+        if x is None or y is None:
+            x, y = sw - self.w - 40, sh - self.h - 90   # above taskbar-ish
+        # Keep at least part of the window on-screen (multi-monitor / resolution changes)
+        x = max(-self.w + 80, min(x, sw - 80))
+        y = max(0, min(y, sh - 60))
         self.root.geometry(f"{self.w}x{self.h}+{x}+{y}")
 
         # Canvas card background
@@ -446,8 +462,9 @@ class WeatherWidget:
             tgt.bind("<Motion>", self._hover_cursor)
             tgt.bind("<Leave>", lambda e: self.root.config(cursor=""))
         # Right-click menu
-        self.menu = tk.Menu(self.root, tearoff=0, bg=BG_ALT, fg=FG,
-                            activebackground=ACCENT, activeforeground="#11112b")
+        pal = self.pal
+        self.menu = tk.Menu(self.root, tearoff=0, bg=pal["bg_alt"], fg=pal["fg"],
+                            activebackground=pal["accent"], activeforeground=pal["active_fg"])
         self.menu.add_command(label="Refresh now", command=self.refresh)
         self.menu.add_command(label="Toggle theme", command=self._toggle_theme)
         self.menu.add_separator()
@@ -505,6 +522,14 @@ class WeatherWidget:
 
     def _drag_end(self, e):
         self._resize = None
+        self._save_geometry()
+
+    def _save_geometry(self):
+        """Persist current size & position so the widget reopens exactly here."""
+        self.settings.update(
+            w=self.w, h=self.h,
+            x=self.root.winfo_x(), y=self.root.winfo_y())
+        save_settings(self.settings)
 
     def _show_menu(self, e):
         try: self.menu.tk_popup(e.x_root, e.y_root)
