@@ -812,16 +812,20 @@ class WeatherWidget:
                         _MenuItem("Quit", self._tray_quit),
                     ),
                 )
-                t = threading.Thread(target=self._tray_icon.run,
-                                     kwargs={"setup": lambda icon: setattr(icon, "visible", True)},
-                                     daemon=True)
-                t.start()
+                self._tray_thread = threading.Thread(
+                    target=self._tray_icon.run, daemon=True)
+                self._tray_thread.start()
                 # Confirm the tray thread is alive before hiding the window
                 deadline = time.monotonic() + 3.0
-                while not t.is_alive() and time.monotonic() < deadline:
+                while not self._tray_thread.is_alive() and time.monotonic() < deadline:
                     time.sleep(0.05)
-                if not t.is_alive():
+                if not self._tray_thread.is_alive():
                     raise RuntimeError("pystray tray thread failed to start")
+            # Make sure the (persistent) icon is visible before hiding the window
+            try:
+                self._tray_icon.visible = True
+            except Exception:
+                pass
             self.root.withdraw()
         except Exception as exc:
             self._log_tray_error(f"pystray error: {exc}")
@@ -835,12 +839,19 @@ class WeatherWidget:
         self.root.after(0, self._quit_all)
 
     def _restore_from_tray(self):
+        # If the tray thread ever died, clear the icon so a fresh one is made
+        if self._tray_thread is not None and not self._tray_thread.is_alive():
+            self._tray_icon = None
+            self._tray_thread = None
+        # Never stop() the tray icon here -- only _quit_all() stops it, so the
+        # single persistent pystray thread stays alive across minimize/restore.
         if self._tray_icon is not None:
             try:
                 self._tray_icon.visible = False
             except Exception:
                 pass
         self.root.deiconify()
+        self.root.lift()
 
     def _quit_all(self):
         if self._tray_icon is not None:
@@ -852,6 +863,7 @@ class WeatherWidget:
 
     def run(self):
         self._tray_icon = None       # pystray.Icon, created on first minimize
+        self._tray_thread = None     # persistent pystray event-loop thread
         self.root.mainloop()
 
 
