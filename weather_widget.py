@@ -35,6 +35,31 @@ CACHE_FILE   = os.path.join(os.path.dirname(os.path.abspath(__file__)),
 SETTINGS_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                              "widget_settings.json")
 
+# ----------------------------- Color palettes ---------------------------- #
+
+THEMES = {
+    "dark": {
+        "bg":   "#1b1b2f",
+        "bg_alt": "#24243e",
+        "fg":   "#eaeaf2",
+        "fg_dim": "#9a9ab0",
+        "accent": "#7aa2f7",
+        "outline":  "#34345a",
+        "active_bg":    "#2e2e52",
+        "active_fg":    "#11112b",
+    },
+    "light": {
+        "bg":   "#f5f5fa",
+        "bg_alt": "#e4e4f0",
+        "fg":   "#2a2a3c",
+        "fg_dim": "#6a6a80",
+        "accent": "#3b5bdb",
+        "outline":  "#c8c8dc",
+        "active_bg":    "#d4d4e8",
+        "active_fg":    "#1a1a2e",
+    },
+}
+
 UA = {"User-Agent": "PiWeatherWidget/1.0"}
 
 # ----------------------------- Weather codes ------------------------------ #
@@ -163,7 +188,10 @@ def load_settings():
             s = json.load(f)
     except Exception:
         s = {}
-    return {"unit": "F" if s.get("unit") == "F" else "C"}
+    theme = s.get("theme", "dark")
+    if theme not in THEMES:
+        theme = "dark"
+    return {"unit": "F" if s.get("unit") == "F" else "C", "theme": theme}
 
 def save_settings(settings):
     try:
@@ -177,6 +205,7 @@ def save_settings(settings):
 class WeatherWidget:
     def __init__(self):
         self.settings = load_settings()
+        self.pal = THEMES[self.settings["theme"]]
         self.w, self.h = WIDTH, HEIGHT          # current widget size (px)
         self.root = tk.Tk()
         self.root.title("Weather")
@@ -196,9 +225,10 @@ class WeatherWidget:
         self.canvas = tk.Canvas(self.root, width=self.w, height=self.h,
                                 highlightthickness=0, bd=0)
         self.canvas.pack(fill="both", expand=True)
+        self._themed = []   # (widget, {tk_prop: palette_role}) for live re-theming
         self._bg_id = self.canvas.create_polygon(
             self._round_rect_pts(6, 6, self.w - 6, self.h - 6, 18),
-            smooth=True, fill=BG, outline="#34345a")
+            smooth=True, fill=self.pal["bg"], outline=self.pal["outline"])
 
         self._build_ui()
         self._bind_events()
@@ -219,76 +249,104 @@ class WeatherWidget:
         return [x1+r,y1, x2-r,y1, x2,y1, x2,y1+r, x2,y2-r, x2,y2, x2-r,y2,
                 x1+r,y2, x1,y2, x1,y2-r, x1,y1+r, x1,y1]
 
+    def _reg(self, widget, **roles):
+        """Register a widget so _apply_theme can re-color it on theme change.
+
+        roles maps tk config properties to palette keys, e.g.
+        self._reg(lbl, bg="bg", fg="fg_dim"). The current palette is applied
+        immediately, then again every time the theme changes.
+        """
+        self._themed.append((widget, roles))
+        widget.config(**{prop: self.pal[role] for prop, role in roles.items()})
+        return widget
+
     def _build_ui(self):
+        pal = self.pal
         w = self.w - 40
         # Header: location + refresh button
         self.loc_lbl = tk.Label(self.root, text="Locating\u2026", anchor="w",
-                                font=("Segoe UI", 10, "bold"), bg=BG, fg=FG_DIM)
+                                font=("Segoe UI", 10, "bold"), bg=pal["bg"], fg=pal["fg_dim"])
+        self._reg(self.loc_lbl, bg="bg", fg="fg_dim")
         self._loc_win = self.canvas.create_window(
             20, 22, anchor="nw", window=self.loc_lbl, width=w - 105)
 
         refresh_btn = tk.Button(self.root, text="\u21bb", command=self.refresh,
-                                font=("Segoe UI", 12), bg=BG_ALT, fg=ACCENT,
-                                activebackground="#2e2e52", activeforeground=ACCENT,
+                                font=("Segoe UI", 12), bg=pal["bg_alt"], fg=pal["accent"],
+                                activebackground=pal["active_bg"], activeforeground=pal["active_fg"],
                                 relief="flat", cursor="hand2", bd=0)
+        self._reg(refresh_btn, bg="bg_alt", fg="accent",
+                  activebackground="active_bg", activeforeground="active_fg")
         self._refresh_win = self.canvas.create_window(
             self.w - 34, 28, anchor="ne", window=refresh_btn, width=26, height=26)
 
         # °C/°F unit toggle (header); the label shows the current unit
         self.unit_btn = tk.Button(self.root, text=f"\u00b0{self.settings['unit']}",
                                   command=self._toggle_unit,
-                                  font=("Segoe UI", 11, "bold"), bg=BG_ALT, fg=ACCENT,
-                                  activebackground="#2e2e52", activeforeground=ACCENT,
+                                  font=("Segoe UI", 11, "bold"), bg=pal["bg_alt"], fg=pal["accent"],
+                                  activebackground=pal["active_bg"], activeforeground=pal["active_fg"],
                                   relief="flat", cursor="hand2", bd=0)
+        self._reg(self.unit_btn, bg="bg_alt", fg="accent",
+                  activebackground="active_bg", activeforeground="active_fg")
         self._unit_win = self.canvas.create_window(
             self.w - 68, 28, anchor="ne", window=self.unit_btn, width=30, height=26)
 
         # Big icon + temperature
         self.icon_lbl = tk.Label(self.root, text="\u26C5", font=("Segoe UI Emoji", 64),
-                                 bg=BG, fg=FG)
+                                 bg=pal["bg"], fg=pal["fg"])
+        self._reg(self.icon_lbl, bg="bg", fg="fg")
         self._icon_win = self.canvas.create_window(self.w // 2, 120,
                                                    window=self.icon_lbl)
 
         self.temp_lbl = tk.Label(self.root, text="--\u00b0", anchor="center",
-                                 font=("Segoe UI", 48, "bold"), bg=BG, fg=FG)
+                                 font=("Segoe UI", 48, "bold"), bg=pal["bg"], fg=pal["fg"])
+        self._reg(self.temp_lbl, bg="bg", fg="fg")
         self._temp_win = self.canvas.create_window(self.w // 2, 205,
                                                    window=self.temp_lbl)
 
         self.desc_lbl = tk.Label(self.root, text="", anchor="center",
-                                 font=("Segoe UI", 12), bg=BG, fg=ACCENT)
+                                 font=("Segoe UI", 12), bg=pal["bg"], fg=pal["accent"])
+        self._reg(self.desc_lbl, bg="bg", fg="accent")
         self._desc_win = self.canvas.create_window(self.w // 2, 248,
                                                    window=self.desc_lbl)
 
         self.feels_lbl = tk.Label(self.root, text="", anchor="center",
-                                  font=("Segoe UI", 9), bg=BG, fg=FG_DIM)
+                                  font=("Segoe UI", 9), bg=pal["bg"], fg=pal["fg_dim"])
+        self._reg(self.feels_lbl, bg="bg", fg="fg_dim")
         self._feels_win = self.canvas.create_window(self.w // 2, 272,
                                                     window=self.feels_lbl)
 
         # Sunrise / sunset
         self.sun_lbl = tk.Label(self.root, text="", anchor="center",
-                                font=("Segoe UI", 9), bg=BG, fg=FG_DIM)
+                                font=("Segoe UI", 9), bg=pal["bg"], fg=pal["fg_dim"])
+        self._reg(self.sun_lbl, bg="bg", fg="fg_dim")
         self._sun_win = self.canvas.create_window(self.w // 2, 294,
                                                   window=self.sun_lbl)
 
         # Detail panels: humidity + wind
-        inner = tk.Frame(self.root, bg=BG_ALT)
+        inner = tk.Frame(self.root, bg=pal["bg_alt"])
+        self._reg(inner, bg="bg_alt")
         self._detail_win = self.canvas.create_window(
             20, 314, anchor="nw", window=inner, width=w, height=84)
         self.hum_val = tk.Label(inner, text="--%", font=("Segoe UI", 10, "bold"),
-                                bg=BG_ALT, fg=FG)
+                                bg=pal["bg_alt"], fg=pal["fg"])
+        self._reg(self.hum_val, bg="bg_alt", fg="fg")
         self.wind_val = tk.Label(inner, text="-- km/h", font=("Segoe UI", 10, "bold"),
-                                 bg=BG_ALT, fg=FG)
+                                 bg=pal["bg_alt"], fg=pal["fg"])
+        self._reg(self.wind_val, bg="bg_alt", fg="fg")
         inner.grid_columnconfigure(0, weight=1)
         inner.rowconfigure((0, 1), weight=1)
         labels = [("Humidity", self.hum_val), ("Wind", self.wind_val)]
         for row, (name, valw) in enumerate(labels):
-            tk.Label(inner, text=name, font=("Segoe UI", 9), bg=BG_ALT,
-                     fg=FG_DIM).grid(row=row, column=0, padx=(12, 0), sticky="w")
+            name_lbl = tk.Label(inner, text=name, font=("Segoe UI", 9), bg=pal["bg_alt"],
+                                fg=pal["fg_dim"])
+            self._reg(name_lbl, bg="bg_alt", fg="fg_dim")
+            name_lbl.grid(row=row, column=0, padx=(12, 0), sticky="w")
             valw.grid(row=row, column=1, padx=(0, 12), sticky="e")
 
         # Forecast row: next hours
         fc_title = tk.Label(self.root, text="NEXT HOURS", anchor="w",
-                            font=("Segoe UI", 8, "bold"), bg=BG, fg=FG_DIM)
+                            font=("Segoe UI", 8, "bold"), bg=pal["bg"], fg=pal["fg_dim"])
+        self._reg(fc_title, bg="bg", fg="fg_dim")
         self._fc_title_win = self.canvas.create_window(
             20, 416, anchor="nw", window=fc_title)
 
@@ -297,9 +355,12 @@ class WeatherWidget:
         fw = w / 4
         for i in range(4):
             xc = 20 + fw * i + fw / 2
-            t = tk.Label(self.root, text="", font=("Segoe UI", 8), bg=BG, fg=FG_DIM)
-            ic = tk.Label(self.root, text="", font=("Segoe UI Emoji", 14), bg=BG, fg=FG)
-            tp = tk.Label(self.root, text="", font=("Segoe UI", 10, "bold"), bg=BG, fg=FG)
+            t = tk.Label(self.root, text="", font=("Segoe UI", 8), bg=pal["bg"], fg=pal["fg_dim"])
+            ic = tk.Label(self.root, text="", font=("Segoe UI Emoji", 14), bg=pal["bg"], fg=pal["fg"])
+            tp = tk.Label(self.root, text="", font=("Segoe UI", 10, "bold"), bg=pal["bg"], fg=pal["fg"])
+            self._reg(t, bg="bg", fg="fg_dim")
+            self._reg(ic, bg="bg", fg="fg")
+            self._reg(tp, bg="bg", fg="fg")
             self._fc_cols.append([self.canvas.create_window(xc, 444, window=t),
                                   self.canvas.create_window(xc, 472, window=ic),
                                   self.canvas.create_window(xc, 500, window=tp)])
@@ -311,16 +372,20 @@ class WeatherWidget:
         dw = w / 5
         for i in range(5):
             xc = 20 + dw * i + dw / 2
-            day = tk.Label(self.root, text="", font=("Segoe UI", 8), bg=BG, fg=FG_DIM)
-            ic = tk.Label(self.root, text="", font=("Segoe UI Emoji", 14), bg=BG, fg=FG)
-            tp = tk.Label(self.root, text="", font=("Segoe UI", 9, "bold"), bg=BG, fg=FG)
+            day = tk.Label(self.root, text="", font=("Segoe UI", 8), bg=pal["bg"], fg=pal["fg_dim"])
+            ic = tk.Label(self.root, text="", font=("Segoe UI Emoji", 14), bg=pal["bg"], fg=pal["fg"])
+            tp = tk.Label(self.root, text="", font=("Segoe UI", 9, "bold"), bg=pal["bg"], fg=pal["fg"])
+            self._reg(day, bg="bg", fg="fg_dim")
+            self._reg(ic, bg="bg", fg="fg")
+            self._reg(tp, bg="bg", fg="fg")
             self._d5_cols.append([self.canvas.create_window(xc, 530, window=day),
                                   self.canvas.create_window(xc, 558, window=ic),
                                   self.canvas.create_window(xc, 586, window=tp)])
             self.d5_day.append(day); self.d5_icon.append(ic); self.d5_temp.append(tp)
 
         self.time_lbl = tk.Label(self.root, text="", anchor="center",
-                                 font=("Segoe UI", 8), bg=BG, fg="#5a5a78")
+                                 font=("Segoe UI", 8), bg=pal["bg"], fg=pal["fg_dim"])
+        self._reg(self.time_lbl, bg="bg", fg="fg_dim")
         self._time_win = self.canvas.create_window(self.w // 2, self.h - 16,
                                                    window=self.time_lbl)
 
@@ -384,6 +449,7 @@ class WeatherWidget:
         self.menu = tk.Menu(self.root, tearoff=0, bg=BG_ALT, fg=FG,
                             activebackground=ACCENT, activeforeground="#11112b")
         self.menu.add_command(label="Refresh now", command=self.refresh)
+        self.menu.add_command(label="Toggle theme", command=self._toggle_theme)
         self.menu.add_separator()
         self.menu.add_command(label="Close widget", command=self.root.destroy)
         self.root.bind("<Button-3>", self._show_menu)
@@ -473,6 +539,24 @@ class WeatherWidget:
     def _auto_refresh(self):
         self.refresh()
         self.root.after(REFRESH_MS, self._auto_refresh)
+
+    # ---------- Theme ----------
+    def _toggle_theme(self):
+        self.settings["theme"] = "light" if self.settings["theme"] == "dark" else "dark"
+        save_settings(self.settings)
+        self._apply_theme()
+
+    def _apply_theme(self):
+        """Re-apply the current palette to every themed widget, canvas card, and menu."""
+        pal = self.pal = THEMES[self.settings["theme"]]
+        self.canvas.itemconfigure(self._bg_id, fill=pal["bg"], outline=pal["outline"])
+        for widget, roles in self._themed:
+            try:
+                widget.config(**{prop: pal[role] for prop, role in roles.items()})
+            except tk.TclError:
+                pass   # widget may be destroyed during teardown
+        self.menu.config(bg=pal["bg_alt"], fg=pal["fg"],
+                         activebackground=pal["accent"], activeforeground=pal["active_fg"])
 
     # ---------- Units ----------
     def _toggle_unit(self):
