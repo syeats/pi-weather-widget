@@ -14,6 +14,9 @@ Run with:  pythonw weather_widget.py     (no console window)
 import json
 import os
 import queue
+import threading
+import time
+import traceback
 import tkinter as tk
 from datetime import datetime
 from urllib.request import urlopen, Request
@@ -30,6 +33,8 @@ CACHE_FILE   = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                             "weather_cache.json")
 SETTINGS_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                              "widget_settings.json")
+ERR_LOG_FILE  = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                             "widget_err.log")
 
 # ----------------------------- Color palettes ---------------------------- #
 
@@ -114,7 +119,7 @@ def _icon_name(code, is_day):
     return None
 
 try:
-    from PIL import Image, ImageTk
+    from PIL import Image, ImageDraw, ImageTk
     _PIL_OK = True
 except ImportError:
     _PIL_OK = False
@@ -610,7 +615,6 @@ class WeatherWidget:
 
     # ---------- Data ----------
     def refresh(self):
-        import threading
         threading.Thread(target=self._fetch_worker, daemon=True).start()
 
     def _fetch_worker(self):
@@ -752,14 +756,53 @@ class WeatherWidget:
                 return path
         return None
 
+    def _log_tray_error(self, msg):
+        """Append a timestamped tray/pystray error to widget_err.log."""
+        try:
+            with open(ERR_LOG_FILE, "a", encoding="utf-8") as f:
+                f.write(f"[{datetime.now().isoformat(timespec='seconds')}] {msg}\n"
+                        + traceback.format_exc() + "\n")
+        except OSError:
+            pass   # never let logging break the widget
+
+    def _tray_image(self):
+        """Valid 64x64 RGBA PIL.Image for the tray icon.
+
+        Loads the current weather PNG (converted/resized), and falls back to a
+        drawn blue circle if anything fails, so pystray always gets an image.
+        """
+        if not _PIL_OK:
+            return None
+        try:
+            path = self._tray_icon_path()
+            img = Image.open(path).convert("RGBA").resize((64, 64), Image.LANCZOS)
+            # touch it once to confirm the image data is readable
+            img.load()
+            if img.size != (64, 64) or img.mode != "RGBA":
+                raise ValueError(f"unexpected tray image {img.size} {img.mode}")
+            return img
+        except Exception as exc:
+            self._log_tray_error(f"tray PNG failed, using drawn fallback: {exc}")
+        # Fallback: 64x64 transparent canvas with a solid blue circle
+        img = Image.new("RGBA", (64, 64), (0, 0, 0, 0))
+        ImageDraw.Draw(img).ellipse((2, 2, 61, 61), fill=(59, 91, 219, 255))
+        return img
+
     def _minimize_to_tray(self):
-        """Hide the window and show the tray icon (no-op without pystray)."""
-        self.root.withdraw()
+        """Hide the window and show the tray icon (no-op without pystray).
+
+        The pystray event loop runs in a daemon thread; the Tk window is only
+        withdrawn once that thread has actually started. Any pystray failure is
+        logged to widget_err.log and the window stays visible.
+        """
         if not _PYSTRAY_OK:
+            self._log_tray_error("pystray not available; cannot minimize to tray")
             return
         try:
             if self._tray_icon is None:
-                img = Image.open(self._tray_icon_path()) if _PIL_OK else None
+                img = self._tray_image()
+                if img is None:
+                    raise RuntimeError("no tray image available (Pillow missing)")
                 self._tray_icon = pystray.Icon(
                     "weather_widget",
                     img,
@@ -769,12 +812,19 @@ class WeatherWidget:
                         _MenuItem("Quit", self._tray_quit),
                     ),
                 )
-                threading.Thread(target=self._tray_icon.run, daemon=True).start()
-            else:
-                self._tray_icon.visible = True
-        except Exception:
-            # Tray failed to start -> bring the window back rather than lose it
-            self.root.deiconify()
+                t = threading.Thread(target=self._tray_icon.run,
+                                     kwargs={"setup": lambda icon: setattr(icon, "visible", True)},
+                                     daemon=True)
+                t.start()
+                # Confirm the tray thread is alive before hiding the window
+                deadline = time.monotonic() + 3.0
+                while not t.is_alive() and time.monotonic() < deadline:
+                    time.sleep(0.05)
+                if not t.is_alive():
+                    raise RuntimeError("pystray tray thread failed to start")
+            self.root.withdraw()
+        except Exception as exc:
+            self._log_tray_error(f"pystray error: {exc}")
 
     def _tray_show(self):
         """pystray callback: marshal restore onto the Tk thread."""
@@ -801,7 +851,6 @@ class WeatherWidget:
         self.root.destroy()
 
     def run(self):
-        import threading
         self._tray_icon = None       # pystray.Icon, created on first minimize
         self.root.mainloop()
 
